@@ -1,0 +1,32 @@
+# agilenox-figures: fetches and checks the official figures every 15 minutes, and keeps the last good ones in the branch "data".
+# Uses no outside actions and no stored keys. GitHub gives each run its own short-lived permission to save into this repository only.
+name: Update figures
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-figures
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REMOTE: https://github.com/${{ github.repository }}.git
+    steps:
+      - name: Get the updater
+        run: git clone -q --depth 1 --branch "$GITHUB_REF_NAME" "$REMOTE" code
+      - name: Get the last good figures
+        run: bash code/updater/steps.sh get "$REMOTE"
+      - name: Fetch and check the official figures
+        run: node code/updater/run.mjs data
+      - name: Save the figures
+        run: bash code/updater/steps.sh save "$REMOTE"
