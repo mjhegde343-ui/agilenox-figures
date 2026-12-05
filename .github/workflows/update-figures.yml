@@ -30,3 +30,5 @@ jobs:
         run: node code/updater/run.mjs data
       - name: Save the figures
         run: bash code/updater/steps.sh save "$REMOTE"
+      - name: Warn if a source changed its terms
+        run: node code/updater/run.mjs alarm data
