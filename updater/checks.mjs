@@ -9,9 +9,26 @@
    Sources (all allow reuse with credit; see README.md):
      Federal Reserve Board (H.10, H.15), U.S. EIA, BIS central bank policy rates, World Bank WDI, USGS earthquakes, NASA FIRMS fires. */
 
-const VERSION = 'agilenox-figures 2.0 (4 Dec 2026)';
-const UA = 'agilenox-figures/2.0 (official public statistics for agilenox.in)';
+const VERSION = 'agilenox-figures 2.1 (5 Dec 2026)';
+const UA = 'agilenox-figures/2.1 (official public statistics for agilenox.in)';
 const HOSTS = new Set(['www.federalreserve.gov', 'www.eia.gov', 'stats.bis.org', 'api.worldbank.org', 'earthquake.usgs.gov', 'firms.modaps.eosdis.nasa.gov']);
+
+/* Terms watch. Each source's own terms page, and the sentences in it that allow this use. The job "terms" reads them once a day
+   (every hour while an alarm is on). If a sentence is gone, or a page cannot be read for TERMS_GRACE days, that source's jobs stop
+   (its last good figures stay) and status.json shows "terms_alarm"; the GitHub run then fails once, so GitHub emails the owner.
+   USGS and NASA FIRMS block automatic reading of their terms pages, so people re-read those by TERMS_RECHECK_BY. */
+const TERMS_HOSTS = new Set(['www.federalreserve.gov', 'www.eia.gov', 'data.bis.org', 'www.worldbank.org']);
+const TERMS = {
+  fed: { name: 'Federal Reserve Board', url: 'https://www.federalreserve.gov/disclaimer.htm', jobs: ['h10week', 'fx', 'idx', 'h15'],
+    need: ['is in the public domain and may be copied and distributed without permission'] },
+  eia: { name: 'U.S. EIA', url: 'https://www.eia.gov/about/copyrights_reuse.php', jobs: ['eiaCost', 'eiaStocks'],
+    need: ['publications are in the public domain', 'you may use and/or distribute any of our data'] },
+  bis: { name: 'BIS', url: 'https://data.bis.org/help/legal', jobs: ['bis'],
+    need: ['the use of the statistics is unrestricted, provided that'] },
+  worldbank: { name: 'World Bank', url: 'https://www.worldbank.org/ext/en/legal/terms-conditions/datasets', jobs: ['wbCheck', 'wbOne'],
+    need: ['these dataset terms shall prevail', 'creative commons attribution 4.0', 'you may use our application programming interfaces ("apis") to facilitate access to the datasets'] },
+};
+const TERMS_GRACE = 7;
 const FED = 'https://www.federalreserve.gov/', DDP = FED + 'datadownload/Output.aspx?';
 const SOURCES = {
   h10week: FED + 'releases/h10/current/default.htm',
@@ -84,10 +101,10 @@ function csv(text) {                       // small CSV reader; lines without qu
   return out;
 }
 
-async function get(url, as = 'text') {
-  const h = new URL(url).hostname; if (!HOSTS.has(h)) throw new Error('address not on the allowed list: ' + h);
+async function get(url, as = 'text', allowed = HOSTS) {
+  const h = new URL(url).hostname; if (!allowed.has(h)) throw new Error('address not on the allowed list: ' + h);
   const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: as === 'json' ? 'application/json' : '*/*' }, redirect: 'follow' });
-  if (r.url && !HOSTS.has(new URL(r.url).hostname)) throw new Error('sent elsewhere: ' + new URL(r.url).hostname);
+  if (r.url && !allowed.has(new URL(r.url).hostname)) throw new Error('sent elsewhere: ' + new URL(r.url).hostname);
   if (!r.ok) throw new Error(`${h} answered ${r.status}`);
   return as === 'json' ? r.json() : r.text();
 }
@@ -263,7 +280,34 @@ const JOBS = {
   async quakes(S) {
     return quakeJob(S);
   },
+  /* each source's terms page still says what allows this use (see TERMS) */
+  async terms(S) {
+    const T = S.state.terms ||= {}, now = new Date().toISOString(), msg = [];
+    for (const [src, t] of Object.entries(TERMS)) {
+      const r = T[src] ||= { first: now };
+      let page = null, err = '';
+      try { page = termsText(await get(t.url, 'text', TERMS_HOSTS)); } catch (e) { err = 'could not read the terms page: ' + String(e.message).slice(0, 150); }
+      if (page != null) {
+        const gone = t.need.filter(s => !page.includes(s));
+        if (gone.length) { r.alarm ||= now; r.note = `the terms page no longer says: "${gone.join('", "')}"`; }
+        else { r.seen = now; r.alarm = null; r.note = `all ${t.need.length} sentences found`; }
+      } else if (!r.alarm) {                                               // not read: an alarm only after TERMS_GRACE days without a good read
+        const days = (Date.now() - Date.parse(r.seen || r.first)) / DAY;
+        if (days >= TERMS_GRACE) { r.alarm = now; r.note = `could not confirm the terms for ${Math.floor(days)} days (${err})`; }
+        else r.note = err;
+      }
+      r.checked = now; msg.push(`${src} ${r.alarm ? 'ALARM' : page == null ? 'not read' : 'ok'}`);
+    }
+    return msg.join(', ');
+  },
 };
+const termsText = t => plain(t).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').toLowerCase();
+/* the jobs stopped because their source's terms page changed: job name -> source */
+function stopped(state) {
+  const out = {};
+  for (const [src, t] of Object.entries(TERMS)) if (state?.terms?.[src]?.alarm) for (const j of t.jobs) out[j] = src;
+  return out;
+}
 async function wbFetch(S, st, code, lo, hi) {
     const meta = await get(SOURCES.wbMeta(code), 'json'), org = meta?.[1]?.[0]?.sourceOrganization || '';
     need(org && !WB_NOT_ALLOWED.test(org), `${code}: source is "${org.slice(0, 80)}"`);
@@ -327,7 +371,7 @@ Object.assign(JOBS, {
 });
 
 /* ---------------------------------------------------------------- where each job keeps its figures */
-const WHERE = { h10week: 'state', fx: 'we', idx: 'we', h15: 'we', eiaCost: 'we', eiaStocks: 'we', bis: 'we', wbCheck: 'state', wbOne: 'iw', quakes: 'earth', fires: 'earth' };
+const WHERE = { h10week: 'state', fx: 'we', idx: 'we', h15: 'we', eiaCost: 'we', eiaStocks: 'we', bis: 'we', wbCheck: 'state', wbOne: 'iw', quakes: 'earth', fires: 'earth', terms: 'state' };
 const EMPTY = { we: () => ({ v: 1, fx: {}, idx: {}, rates: {} }), iw: () => ({ v: 1, ind: {} }), earth: () => ({ v: 1 }), state: () => ({}) };
 
 async function load(kv, k) { const t = await kv.get('obj:' + k); return t ? JSON.parse(t) : EMPTY[k](); }
@@ -337,7 +381,12 @@ export async function runJobs(env, names) {
   const kv = env.FIGURES, S = { state: await load(kv, 'state') }, status = JSON.parse((await kv.get('status')) || '{"jobs":{}}');
   const touched = new Set(['state']);
   for (const full of names) {
-    const [name, arg] = full.split(':'), where = WHERE[name];
+    const [name, arg] = full.split(':'), where = WHERE[name], halt = stopped(S.state)[name];
+    if (halt) {                                                           // its source's terms changed: fetch nothing, keep the last good figures
+      status.jobs[full] = { ...status.jobs[full], ok: false, paused: true, at: new Date().toISOString(), note: `paused: the ${TERMS[halt].name} terms page changed (see terms_alarm); last good figures kept`, ms: 0 };
+      continue;
+    }
+    if (status.jobs[full]) delete status.jobs[full].paused;
     if (!S[where]) S[where] = await load(kv, where);
     const backup = JSON.stringify(S[where]), t0 = Date.now(), rec = status.jobs[full] || {};
     try {
@@ -353,8 +402,12 @@ export async function runJobs(env, names) {
   const now = new Date().toISOString();
   for (const k of touched) { if (k !== 'state') S[k].made = now; await kv.put('obj:' + k, JSON.stringify(S[k])); }
   status.version = VERSION; status.checked = now; status.terms_recheck_due = new Date() > new Date(TERMS_RECHECK_BY) ? `terms re-check was due on ${TERMS_RECHECK_BY}` : null;
+  const tw = S.state.terms || {}, on = Object.keys(TERMS).filter(s => tw[s]?.alarm);
+  status.terms = { manual: `USGS and NASA FIRMS block automatic reading of their terms pages; re-read by hand by ${TERMS_RECHECK_BY}` };
+  for (const s of Object.keys(TERMS)) if (tw[s]) status.terms[s] = { ok: !tw[s].alarm, checked: tw[s].checked, last_confirmed: tw[s].seen || null, note: tw[s].note };
+  status.terms_alarm = on.length ? on.map(s => `${TERMS[s].name}: ${tw[s].note} (since ${tw[s].alarm.slice(0, 10)}); its figures are paused`).join(' | ') : null;
   await kv.put('status', JSON.stringify(status));
   return status;
 }
 
-export const _test = { JOBS, SOURCES, FX, MATS, RATES, WB, parseH10Week, parseH10Table, parseDDP, parseH15Week, parseEIA, csv };
+export const _test = { JOBS, SOURCES, FX, MATS, RATES, WB, TERMS, parseH10Week, parseH10Table, parseDDP, parseH15Week, parseEIA, csv };
