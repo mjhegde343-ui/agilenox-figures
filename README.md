@@ -19,6 +19,7 @@ Keeps the public figures on [agilenox.in](https://agilenox.in) up to date. Every
   - that the right source is named.
 
   If a check fails, the last good figures stay, and `live/status.json` says what failed.
+- **The sources' own terms are watched.** Once a day the updater reads the terms pages of the Federal Reserve, EIA, BIS and World Bank and checks that the sentences that allow this use are still there. If one is gone, or a page cannot be read for 7 days, that source's figures stop updating (the last good ones stay), `live/status.json` shows `terms_alarm`, and the run fails once so the owner is told. USGS and NASA FIRMS block automatic reading of their terms pages, so people re-read those.
 - **No keys or passwords.** It uses no outside actions or libraries.
 
 ## Sources and credits
